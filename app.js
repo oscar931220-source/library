@@ -626,7 +626,7 @@ function renderHomework() {
   const synced = data.cool.syncedAt ? new Date(data.cool.syncedAt) : null;
   const syncText = synced
     ? `NTU COOL 上次同步：${synced.getFullYear()}/${md(synced)} ${pad(synced.getHours())}:${pad(synced.getMinutes())}`
-    : "NTU COOL 尚未同步（設定好 token 後每天自動同步）";
+    : "NTU COOL 尚未同步（設定好行事曆訂閱連結後每天自動同步）";
 
   const filterBtn = (key, label, n) =>
     `<button class="chip" data-action="hw-filter" data-filter="${key}" aria-pressed="${ui.hwFilter === key}">${label}${n != null ? ` <span class="count">${n}</span>` : ""}</button>`;

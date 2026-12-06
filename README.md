@@ -20,16 +20,20 @@
 
 ## 設定 NTU COOL 自動同步
 
-1. 登入 [NTU COOL](https://cool.ntu.edu.tw)，點左側「帳號」→「設定」。
-2. 往下找到「已核准的整合」，按「+ 新增存取權杖」，用途填「讀書手帳」，產生後**複製 token**（只會顯示一次）。
+NTU COOL 沒有開放學生自己產生存取權杖，所以改用「行事曆訂閱連結」同步。這個連結不需要 token，裡面有所有修課的作業和截止時間。
+
+1. **用電腦**登入 [NTU COOL](https://cool.ntu.edu.tw)，點左側的「行事曆」。
+2. 在頁面右下角（迷你月曆、行事曆清單下面）找到「**日曆摘要**」（英文介面是 *Calendar Feed*），點開後複製那串網址。網址會長得像 `https://cool.ntu.edu.tw/feeds/calendars/user_xxxxxxxx.ics`。
 3. 到這個 repo 的 **Settings → Secrets and variables → Actions → New repository secret**：
-   - Name：`COOL_TOKEN`
-   - Secret：貼上剛剛的 token
+   - Name：`COOL_ICS_URL`
+   - Secret：貼上剛剛的網址
 4. 到 **Actions → 同步 NTU COOL 作業 → Run workflow** 先手動跑一次，確認成功。
 
 之後每天台灣時間 06:17 和 18:17 會自動同步，有變化才會 commit。
 
-token 存在 GitHub Secrets 裡，不會出現在網站或程式碼中。token 等同你的 COOL 帳號權限，不要貼到其他地方。
+- 拿到這個網址的人都看得到你的 COOL 行事曆，所以一定要放在 Secrets，不要貼在 repo 或其他地方。
+- 行事曆訂閱不會告訴網站「你繳交了沒」，交完後在作業頁面自己打勾。
+- 如果以後 COOL 開放存取權杖，也可以改設 `COOL_TOKEN`，這樣能自動判斷是否已繳交。
 
 ## 本機預覽
 

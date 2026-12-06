@@ -26,6 +26,7 @@ jobs:
 
       - name: 抓取 NTU COOL 作業
         env:
+          COOL_ICS_URL: ${{ secrets.COOL_ICS_URL }}
           COOL_TOKEN: ${{ secrets.COOL_TOKEN }}
         run: node scripts/sync-cool.mjs
 
