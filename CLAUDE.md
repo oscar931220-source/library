@@ -1,0 +1,38 @@
+# 讀書手帳：給 Claude 的說明
+
+靜態網站（GitHub Pages），沒有後端。所有共用資料都在 `data/` 的 JSON 檔，改檔案再 push 就會更新網站。
+
+## 檔案
+- `index.html`、`styles.css`、`app.js`：網站本體
+- `data/courses.json`：科目（`id`、`name`、`color`、`aliases`）。`aliases` 用來對應 NTU COOL 的課名
+- `data/schedule.json`：每週固定課表。`day` 1=週一 … 7=週日；`start`/`end` 為 `HH:MM`；`course` 為科目 id
+- `data/progress.json`：上課進度紀錄（陣列，見下方格式）
+- `data/assignments.json`：寫進 repo 的手動作業
+- `data/cool.json`：由 GitHub Actions（`.github/workflows/sync-cool.yml`）自動產生，**不要手動改**
+
+## 使用者說「幫我記到讀書進度」時
+在 `data/progress.json` 的陣列裡加一筆：
+
+```json
+{
+  "id": "p-20261208-thermo",
+  "course": "thermo",
+  "date": "2026-12-08",
+  "title": "Ch.6 熵",
+  "content": "這堂課的內容，可多行，用 \n 換行",
+  "next": "下次要接續或待釐清的地方（可省略）"
+}
+```
+
+- `course` 必須是 `data/courses.json` 裡的 `id`
+- `id` 要唯一，建議用 `p-日期-科目id`，同一天同科有兩筆就加 `-2`
+- 只記使用者提供的內容，不要自己補沒上過的範圍；不確定的地方先問
+- 寫完後確認 JSON 合法（`node -e "JSON.parse(require('fs').readFileSync('data/progress.json'))"`），再 commit 並 push
+
+## 使用者匯出的「本機資料」JSON
+格式是 `{ events, progress, assignments, settings }`，每個集合都有 `added`（新增項目）、`patch`（對 repo 項目的修改，key 為 id）、`removed`（刪除的 id）。要合併進 repo 時：
+- `progress.added` 加進 `data/progress.json`
+- `assignments.added` 加進 `data/assignments.json`
+- `events.added` 裡 `day` 有值的是每週重複，加進 `data/schedule.json`
+- `patch`／`removed` 套用到對應檔案中相同 id 的項目
+- 合併後提醒使用者到網頁「設定 → 清除本機資料」，避免重複

@@ -1,870 +1,874 @@
 /*
-  LibrarySystem Web Version
-  User-side + Admin-side single file version.
-  Data storage: browser localStorage.
+  讀書手帳
+
+  資料來源有兩層：
+  1. repo 裡的 data/*.json：所有裝置共用（Claude 和 GitHub Actions 會更新這些檔案）
+     - courses.json     科目與顏色
+     - schedule.json    每週固定課表
+     - progress.json    上課進度紀錄
+     - assignments.json 手動作業（寫進 repo 的）
+     - cool.json        NTU COOL 自動同步的作業
+  2. 瀏覽器 localStorage：在網頁上新增／修改／刪除的內容，只存在這台裝置
+     可以在「設定」匯出後交給 Claude 寫進 repo。
 */
 
-const STORAGE_KEY = "library-system-state-v1";
+const LOCAL_KEY = "study-planner-v1";
+const DOW = ["一", "二", "三", "四", "五", "六", "日"];
+const HOUR_START = 7;
+const HOUR_END = 23;
+const HOUR_PX = 52;
+const COLLECTIONS = ["events", "progress", "assignments"];
 
-const seedState = {
-  users: [
-    { userId: "S001", name: "Tom", password: "1234", role: "NORMAL", status: "ACTIVE" },
-    { userId: "S002", name: "Amy", password: "1234", role: "VIP", status: "ACTIVE" },
-    { userId: "B87654321", name: "陳怡君", password: "8c7d6e5f4a3b2c1d9e8f7a6b5c", role: "VIP", status: "ACTIVE" }
-  ],
-  books: [
-    { bookId: 1, title: "Clean Code", isbn: "1000000001", author: "Robert C. Martin", subject: "Programming", publisher: "Prentice Hall", status: "AVAILABLE" },
-    { bookId: 2, title: "Coding Online", isbn: "1000000002", author: "Clive Gifford", subject: "Programming", publisher: "Windmill Books", status: "AVAILABLE" },
-    { bookId: 3, title: "Database System Concepts", isbn: "1000000003", author: "Silberschatz", subject: "Database", publisher: "McGraw-Hill", status: "BORROWED" },
-    { bookId: 4, title: "Introduction to Algorithms", isbn: "1000000004", author: "CLRS", subject: "Algorithms", publisher: "MIT Press", status: "AVAILABLE" }
-  ],
-  records: [
-    { recordId: 1, userId: "S002", bookId: 3, borrowDate: daysFromToday(-10), dueDate: daysFromToday(-3), returnDate: null, status: "OVERDUE" },
-    { recordId: 2, userId: "S001", bookId: 2, borrowDate: "2026-04-20", dueDate: "2026-04-27", returnDate: "2026-04-25", status: "RETURNED" }
-  ],
-  admins: [
-    { adminId: "A001", name: "Admin", password: "admin123", role: "ADMIN", status: "ACTIVE" }
-  ],
-  nextBookId: 5,
-  nextRecordId: 3,
-  currentUserId: null,
-  currentAdminId: null,
-  lastSearchField: "書名",
-  lastSearchKeyword: "",
-  lastAdminBookKeyword: "",
-  lastAdminRecordFilter: "全部"
+const data = {
+  courses: [],
+  schedule: [],
+  progress: [],
+  assignments: [],
+  cool: { syncedAt: null, assignments: [] },
+  loadError: ""
 };
 
-function daysFromToday(offset) {
-  const d = new Date();
-  d.setDate(d.getDate() + offset);
-  return formatDate(d);
-}
+let local = loadLocal();
 
-function formatDate(date) {
-  const y = date.getFullYear();
-  const m = `${date.getMonth() + 1}`.padStart(2, "0");
-  const d = `${date.getDate()}`.padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
-function todayStr() { return formatDate(new Date()); }
-function clone(value) { return JSON.parse(JSON.stringify(value)); }
-
-function normalizeState(data) {
-  data.users ||= [];
-  data.books ||= [];
-  data.records ||= [];
-  data.admins ||= [];
-
-  if (!data.admins.length) {
-    data.admins.push({ adminId: "A001", name: "Admin", password: "admin123", role: "ADMIN", status: "ACTIVE" });
-  }
-
-  data.users = data.users.map(user => ({
-    userId: user.userId || user.student_no || "",
-    name: user.name || "",
-    password: user.password || "",
-    role: user.role || user.role_level || "NORMAL",
-    status: user.status || "ACTIVE"
-  })).filter(user => user.userId);
-
-  data.books = data.books.map(book => {
-    const isbnFromList = Array.isArray(book["識別號"]) ? book["識別號"][0] : "";
-    const authorFromList = Array.isArray(book["作者"]) ? book["作者"].join(", ") : book["作者"];
-    const subjectFromList = Array.isArray(book["主題"]) ? book["主題"].join(", ") : book["主題"];
-
-    return {
-      bookId: Number(book.bookId) || 0,
-      title: book.title || book["題名"] || "",
-      isbn: book.isbn || isbnFromList || "",
-      author: book.author || authorFromList || "",
-      subject: book.subject || subjectFromList || "",
-      publisher: book.publisher || book["出版者"] || "",
-      status: book.status || "AVAILABLE"
-    };
-  });
-
-  data.records = data.records.map(record => ({
-    recordId: Number(record.recordId || record.record_id) || 0,
-    userId: record.userId || record.user_id || "",
-    bookId: Number(record.bookId || record.book_id) || 0,
-    borrowDate: record.borrowDate || record.borrow_date || todayStr(),
-    dueDate: record.dueDate || record.due_date || todayStr(),
-    returnDate: record.returnDate ?? record.return_date ?? null,
-    status: record.status || (record.returnDate || record.return_date ? "RETURNED" : "BORROWING")
-  }));
-
-  data.nextBookId ||= Math.max(0, ...data.books.map(book => Number(book.bookId) || 0)) + 1;
-  data.nextRecordId ||= Math.max(0, ...data.records.map(record => Number(record.recordId) || 0)) + 1;
-  data.currentUserId = null;
-  data.currentAdminId ||= null;
-  data.lastSearchField ||= "書名";
-  data.lastSearchKeyword ||= "";
-  data.lastAdminBookKeyword ||= "";
-  data.lastAdminRecordFilter ||= "全部";
-  return data;
-}
-
-function loadState() {
-  const raw = localStorage.getItem(STORAGE_KEY);
-  if (!raw) {
-    const fresh = normalizeState(clone(seedState));
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
-    return fresh;
-  }
-  try {
-    const parsed = normalizeState(JSON.parse(raw));
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
-    return parsed;
-  } catch {
-    const fresh = normalizeState(clone(seedState));
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
-    return fresh;
-  }
-}
-
-let state = loadState();
-state.currentUserId = null;
-saveState();
+const ui = {
+  weekStart: mondayOf(new Date()),
+  progressCourse: "all",
+  hwFilter: "todo",
+  hwCourse: "all"
+};
 
 const app = document.getElementById("app");
 
-function saveState() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
-function currentUser() { return state.users.find(user => user.userId === state.currentUserId) || null; }
-function currentAdmin() { return state.admins.find(admin => admin.adminId === state.currentAdminId) || null; }
-function findBook(bookId) { return state.books.find(book => Number(book.bookId) === Number(bookId)) || null; }
-function findUser(userId) { return state.users.find(user => user.userId === userId) || null; }
+/* ===================== Date helpers ===================== */
 
-function updateOverdue() {
-  const today = todayStr();
-  state.records.forEach(record => {
-    if (!record.returnDate && record.dueDate < today) record.status = "OVERDUE";
-  });
-  saveState();
+function pad(n) { return String(n).padStart(2, "0"); }
+function fmtDate(d) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+function parseDate(s) { return new Date(`${s}T00:00:00`); }
+function todayStr() { return fmtDate(new Date()); }
+function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
+function mondayOf(d) {
+  const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const dow = (x.getDay() + 6) % 7; // Monday = 0
+  return addDays(x, -dow);
+}
+function isoDow(dateStr) { return ((parseDate(dateStr).getDay() + 6) % 7) + 1; } // 1..7, Monday = 1
+function toMin(t) { const [h, m] = String(t || "0:0").split(":").map(Number); return h * 60 + (m || 0); }
+function fromMin(m) { return `${pad(Math.floor(m / 60))}:${pad(m % 60)}`; }
+function md(d) { return `${d.getMonth() + 1}/${d.getDate()}`; }
+function mdDow(dateStr) { const d = parseDate(dateStr); return `${md(d)}（${DOW[(d.getDay() + 6) % 7]}）`; }
+
+function weekNo(date) {
+  const start = local.settings.semesterStart;
+  if (!start) return null;
+  const diff = Math.floor((mondayOf(date) - mondayOf(parseDate(start))) / 86400000);
+  const n = Math.floor(diff / 7) + 1;
+  return n >= 1 && n <= 20 ? n : null;
 }
 
-function statusLabel(status) {
-  switch (status) {
-    case "AVAILABLE": return "可外借";
-    case "BORROWED": return "借閱中";
-    case "REMOVED": return "已下架";
-    case "BORROWING": return "借閱中";
-    case "OVERDUE": return "逾期";
-    case "RETURNED": return "已歸還";
-    case "ACTIVE": return "啟用";
-    case "SUSPENDED": return "停權";
-    case "NORMAL": return "一般";
-    case "VIP": return "VIP";
-    case "ADMIN": return "管理者";
-    default: return status;
+/* ===================== Storage ===================== */
+
+function emptyCollection() { return { added: [], patch: {}, removed: [] }; }
+
+function normalizeLocal(v) {
+  v = v && typeof v === "object" ? v : {};
+  for (const key of COLLECTIONS) {
+    v[key] ||= emptyCollection();
+    v[key].added ||= [];
+    v[key].patch ||= {};
+    v[key].removed ||= [];
   }
+  v.settings ||= {};
+  v.settings.semesterStart ||= "2026-09-07";
+  return v;
 }
 
-function statusClass(status) {
-  return {
-    AVAILABLE: "available",
-    BORROWED: "borrowed",
-    REMOVED: "removed",
-    BORROWING: "borrowing",
-    OVERDUE: "overdue",
-    RETURNED: "returned",
-    ACTIVE: "available",
-    SUSPENDED: "removed",
-    VIP: "borrowing",
-    ADMIN: "borrowing"
-  }[status] || "";
+function loadLocal() {
+  try { return normalizeLocal(JSON.parse(localStorage.getItem(LOCAL_KEY))); }
+  catch { return normalizeLocal({}); }
 }
 
-function escapeHtml(str) {
-  return String(str ?? "")
+function saveLocal() { localStorage.setItem(LOCAL_KEY, JSON.stringify(local)); }
+
+function uid(prefix) { return `${prefix}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`; }
+
+/** base（repo 資料）+ 本機新增，再套用本機修改與刪除 */
+function merged(name, base) {
+  const col = local[name];
+  const removed = new Set(col.removed);
+  return [...base, ...col.added]
+    .filter(item => !removed.has(item.id))
+    .map(item => (col.patch[item.id] ? { ...item, ...col.patch[item.id] } : item));
+}
+
+function upsertItem(name, base, item) {
+  const col = local[name];
+  const inBase = base.some(b => b.id === item.id);
+  if (inBase) {
+    col.patch[item.id] = { ...(col.patch[item.id] || {}), ...item };
+  } else {
+    const i = col.added.findIndex(a => a.id === item.id);
+    if (i >= 0) col.added[i] = { ...col.added[i], ...item };
+    else col.added.push(item);
+  }
+  saveLocal();
+}
+
+function removeItem(name, id) {
+  const col = local[name];
+  const i = col.added.findIndex(a => a.id === id);
+  if (i >= 0) col.added.splice(i, 1);
+  else if (!col.removed.includes(id)) col.removed.push(id);
+  delete col.patch[id];
+  saveLocal();
+}
+
+const coolBase = () => (data.cool.assignments || []).map(a => ({ ...a, source: "cool", done: a.done ?? !!a.submitted }));
+const assignmentBase = () => [...data.assignments.map(a => ({ source: "manual", ...a })), ...coolBase()];
+
+const allEvents = () => merged("events", data.schedule);
+const allProgress = () => merged("progress", data.progress);
+const allAssignments = () => merged("assignments", assignmentBase());
+
+async function loadData() {
+  const files = {
+    courses: "data/courses.json",
+    schedule: "data/schedule.json",
+    progress: "data/progress.json",
+    assignments: "data/assignments.json",
+    cool: "data/cool.json"
+  };
+  await Promise.all(Object.entries(files).map(async ([key, path]) => {
+    try {
+      const res = await fetch(path, { cache: "no-store" });
+      if (!res.ok) throw new Error(res.status);
+      data[key] = await res.json();
+    } catch {
+      data.loadError = "有資料檔讀不到。若是直接雙擊打開 index.html，請改用 GitHub Pages 網址或本機伺服器開啟。";
+    }
+  }));
+}
+
+/* ===================== Courses ===================== */
+
+function courseById(id) { return data.courses.find(c => c.id === id) || null; }
+
+/** 用科目 id、名稱或 NTU COOL 的課名找出對應科目 */
+function resolveCourse(item) {
+  if (item.course) {
+    const byId = courseById(item.course);
+    if (byId) return byId;
+  }
+  const name = item.courseName || item.course || "";
+  if (!name) return null;
+  return data.courses.find(c => [c.name, ...(c.aliases || [])].some(n => n && (name.includes(n) || n.includes(name)))) || null;
+}
+
+function courseLabel(item) {
+  const c = resolveCourse(item);
+  return c ? c.name : (item.courseName || item.course || "");
+}
+
+function courseTag(item) {
+  const label = courseLabel(item);
+  if (!label) return "";
+  const c = resolveCourse(item);
+  return `<span class="course-tag" style="--c:${c ? c.color : "var(--muted)"}">${esc(label)}</span>`;
+}
+
+function courseOptions(selected, { allowEmpty = true } = {}) {
+  const opts = data.courses.map(c => `<option value="${esc(c.id)}" ${c.id === selected ? "selected" : ""}>${esc(c.name)}</option>`);
+  return (allowEmpty ? `<option value="">（無）</option>` : "") + opts.join("");
+}
+
+/* ===================== Utilities ===================== */
+
+function esc(s) {
+  return String(s ?? "")
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
 }
-function escapeAttr(str) { return escapeHtml(str); }
 
-function topbar(showBackHome = true, showLogout = false, mode = "user") {
-  const user = currentUser();
-  const admin = currentAdmin();
-  return `
-    <div class="topbar">
-      <div class="topbar-left">
-        ${showBackHome ? `<button class="btn" data-action="${mode === "admin" ? "admin-home" : "home"}">${mode === "admin" ? "回後台首頁" : "回首頁"}</button>` : ``}
-      </div>
-      <div class="topbar-right">
-        ${mode === "admin" && admin ? `<span>管理者：${escapeHtml(admin.name)}</span>` : ``}
-        ${mode !== "admin" && user ? `<span>目前登入者：${escapeHtml(user.name)}（${escapeHtml(user.role)}）</span>` : ``}
-        ${showLogout ? `<button class="btn" data-action="${mode === "admin" ? "admin-logout" : "logout"}">登出</button>` : ``}
-      </div>
-    </div>
-  `;
+function safeUrl(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.href : "";
+  } catch { return ""; }
 }
 
-function layout({ title, body, showBackHome = true, showLogout = false, message = "", mode = "user" }) {
-  return `
-    <div class="page">
-      ${topbar(showBackHome, showLogout, mode)}
-      ${message ? `<div class="message">${message}</div>` : ``}
-      <div class="page-body">
-        ${title ? `<h1 class="page-title">${title}</h1>` : ``}
-        ${body}
-      </div>
-    </div>
-  `;
+let toastTimer;
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2400);
 }
 
-function renderStartPage() {
-  app.innerHTML = layout({
-    title: "圖書館借還書系統",
-    showBackHome: false,
-    body: `
-      <div class="hero-grid">
-        <button class="big-card-btn" data-action="goto-auth">一般使用者</button>
-        <button class="big-card-btn" data-action="goto-admin">管理者</button>
-      </div>
-    `
-  });
+function notice() {
+  return data.loadError ? `<div class="notice">${esc(data.loadError)}</div>` : "";
 }
 
-function renderAuthPage(mode = "register", message = "") {
-  app.innerHTML = layout({
-    showBackHome: true,
-    title: "",
-    message,
-    body: `
-      <div class="card auth-card">
-        <div class="tab-row">
-          <button class="tab-btn ${mode === "register" ? "active" : ""}" data-action="switch-auth" data-mode="register">使用者註冊</button>
-          <button class="tab-btn ${mode === "login" ? "active" : ""}" data-action="switch-auth" data-mode="login">登入</button>
-        </div>
-        <form id="authForm">
-          <div class="form-row">
-            <label>學號</label>
-            <input class="input" name="userId" required />
-          </div>
-          ${mode === "register" ? `
-            <div class="form-row">
-              <label>姓名</label>
-              <input class="input" name="name" required />
-            </div>
-          ` : ``}
-          <div class="form-row">
-            <label>密碼</label>
-            <input class="input" name="password" type="password" required />
-          </div>
-          ${mode === "register" ? `
-            <div class="form-row">
-              <label>權限</label>
-              <div class="radio-row">
-                <label><input type="radio" name="role" value="NORMAL" checked /> NORMAL</label>
-                <label><input type="radio" name="role" value="VIP" /> VIP</label>
-              </div>
-            </div>
-          ` : ``}
-          <div class="center-row">
-            <button class="btn primary" type="submit">${mode === "register" ? "註冊" : "登入"}</button>
-          </div>
-        </form>
-      </div>
-    `
-  });
+/* ===================== Router ===================== */
 
-  document.getElementById("authForm").onsubmit = (event) => {
-    event.preventDefault();
-    const formData = new FormData(event.target);
-    const userId = (formData.get("userId") || "").toString().trim();
-    const password = (formData.get("password") || "").toString().trim();
-    const name = (formData.get("name") || "").toString().trim();
-
-    if (mode === "register") {
-      const role = (formData.get("role") || "NORMAL").toString();
-      if (state.users.some(user => user.userId.toLowerCase() === userId.toLowerCase())) {
-        renderAuthPage("register", "該學號已存在。");
-        return;
-      }
-      state.users.push({ userId, name, password, role, status: "ACTIVE" });
-      saveState();
-      renderAuthPage("login", "註冊成功，請登入。");
-      return;
-    }
-
-    const user = state.users.find(item =>
-      item.userId.toLowerCase() === userId.toLowerCase() &&
-      item.password === password &&
-      item.status === "ACTIVE"
-    );
-
-    if (!user) {
-      renderAuthPage("login", "登入失敗：帳號不存在、密碼錯誤，或帳號已被停權。");
-      return;
-    }
-
-    state.currentUserId = user.userId;
-    saveState();
-    renderHomePage();
-  };
+function route() {
+  const name = (location.hash.replace(/^#\/?/, "").split("/")[0]) || "calendar";
+  return ["calendar", "progress", "homework"].includes(name) ? name : "calendar";
 }
 
-function renderHomePage() {
-  app.innerHTML = layout({
-    title: "使用者首頁",
-    showBackHome: true,
-    showLogout: true,
-    body: `
-      <div class="hero-grid">
-        <button class="big-card-btn" data-action="goto-search">館藏查詢</button>
-        <button class="big-card-btn" data-action="goto-records">個人借閱紀錄</button>
-      </div>
-    `
-  });
+function render() {
+  const r = route();
+  document.querySelectorAll(".nav a").forEach(a => a.classList.toggle("active", a.dataset.route === r));
+  if (r === "calendar") renderCalendar();
+  else if (r === "progress") renderProgress();
+  else renderHomework();
 }
 
-function searchBooks(field, keyword) {
-  const key = (keyword || "").trim().toLowerCase();
-  const visibleBooks = state.books.filter(book => book.status !== "REMOVED");
-  if (!key) return [...visibleBooks];
-  return visibleBooks.filter(book => {
-    switch (field) {
-      case "作者": return book.author.toLowerCase().includes(key);
-      case "主題": return book.subject.toLowerCase().includes(key);
-      case "ISBN": return book.isbn.toLowerCase().includes(key);
-      default: return book.title.toLowerCase().includes(key);
-    }
-  });
-}
+/* ===================== Calendar ===================== */
 
-function renderSearchPage(field = state.lastSearchField, keyword = state.lastSearchKeyword) {
-  state.lastSearchField = field;
-  state.lastSearchKeyword = keyword;
-  saveState();
-  const books = searchBooks(field, keyword);
-  app.innerHTML = layout({
-    title: "館藏查詢",
-    showBackHome: true,
-    showLogout: true,
-    body: `
-      <div class="toolbar">
-        <label>查詢欄位</label>
-        <select id="searchField" class="select" style="width:140px">
-          ${["書名", "作者", "主題", "ISBN"].map(item => `<option value="${item}" ${item === field ? "selected" : ""}>${item}</option>`).join("")}
-        </select>
-        <label>關鍵字</label>
-        <input id="searchKeyword" class="input" style="width:260px" value="${escapeAttr(keyword)}" />
-        <button class="btn primary" data-action="do-search">查詢</button>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>書名</th><th>作者</th><th>主題</th><th>ISBN</th><th>狀態</th></tr></thead>
-          <tbody>
-            ${books.map(book => `
-              <tr data-action="open-book" data-book-id="${book.bookId}">
-                <td>${escapeHtml(book.title)}</td>
-                <td>${escapeHtml(book.author)}</td>
-                <td>${escapeHtml(book.subject)}</td>
-                <td>${escapeHtml(book.isbn)}</td>
-                <td><span class="badge ${statusClass(book.status)}">${statusLabel(book.status)}</span></td>
-              </tr>
-            `).join("")}
-          </tbody>
-        </table>
-      </div>
-    `
-  });
-}
-
-function isDaysAllowed(role, days) {
-  return role === "VIP" ? [30, 60, 90].includes(days) : [30, 60].includes(days);
-}
-
-function renderBookDetailPage(bookId, message = "") {
-  const book = findBook(bookId);
-  if (!book) { renderSearchPage(state.lastSearchField, state.lastSearchKeyword); return; }
-  const user = currentUser();
-  const dayOptions = user?.role === "VIP" ? [30, 60, 90] : [30, 60];
-  app.innerHTML = layout({
-    title: "書本資訊 / 借書",
-    showBackHome: true,
-    showLogout: true,
-    message,
-    body: `
-      <div class="card">
-        <div class="info-grid">
-          <div class="info-item"><strong>書名：</strong>${escapeHtml(book.title)}</div>
-          <div class="info-item"><strong>ISBN：</strong>${escapeHtml(book.isbn)}</div>
-          <div class="info-item"><strong>作者：</strong>${escapeHtml(book.author)}</div>
-          <div class="info-item"><strong>主題：</strong>${escapeHtml(book.subject)}</div>
-          <div class="info-item"><strong>出版者：</strong>${escapeHtml(book.publisher)}</div>
-          <div class="info-item"><strong>狀態：</strong><span class="badge ${statusClass(book.status)}">${statusLabel(book.status)}</span></div>
-        </div>
-      </div>
-      <div class="action-row">
-        <button class="btn" data-action="back-search">回到館藏查詢</button>
-        <button class="btn" data-action="view-history" data-book-id="${book.bookId}">查看書籍借閱紀錄</button>
-      </div>
-      <div class="card" style="padding: 18px 20px;">
-        <div class="borrow-row">
-          <label for="borrowDays"><strong>選擇借閱期限</strong></label>
-          <select id="borrowDays" class="select" style="width:140px">
-            ${dayOptions.map(day => `<option value="${day}">${day}</option>`).join("")}
-          </select>
-          <button class="btn primary" data-action="borrow-book" data-book-id="${book.bookId}" ${book.status !== "AVAILABLE" ? "disabled" : ""}>借書</button>
-        </div>
-      </div>
-    `
-  });
-}
-
-function renderRecordsPage(message = "") {
-  updateOverdue();
-  const user = currentUser();
-  const records = state.records.filter(record => record.userId === user.userId);
-  app.innerHTML = layout({
-    title: "個人借閱紀錄",
-    showBackHome: true,
-    showLogout: true,
-    message,
-    body: `
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>書名</th><th>ISBN</th><th>狀態</th><th>借閱日</th><th>歸還日</th><th>操作</th></tr></thead>
-          <tbody>
-            ${records.map(record => {
-              const book = findBook(record.bookId);
-              const active = record.status === "BORROWING" || record.status === "OVERDUE";
-              return `
-                <tr class="no-click">
-                  <td>${escapeHtml(book?.title || "-")}</td>
-                  <td>${escapeHtml(book?.isbn || "-")}</td>
-                  <td><span class="badge ${statusClass(record.status)}">${statusLabel(record.status)}</span></td>
-                  <td>${escapeHtml(record.borrowDate)}</td>
-                  <td>${escapeHtml(record.returnDate || "-")}</td>
-                  <td>${active ? `<button class="btn" data-action="return-book" data-book-id="${record.bookId}">還書</button>` : "-"}</td>
-                </tr>
-              `;
-            }).join("")}
-          </tbody>
-        </table>
-      </div>
-    `
-  });
-}
-
-function borrowBook(bookId, days) {
-  const user = currentUser();
-  const book = findBook(bookId);
-  if (!user || !book || book.status !== "AVAILABLE" || !isDaysAllowed(user.role, days)) {
-    renderBookDetailPage(bookId, "借書失敗。");
-    return;
+function layoutLanes(items) {
+  items.sort((a, b) => a.s - b.s || b.e - a.e);
+  const clusters = [];
+  let current = [];
+  let currentEnd = -1;
+  for (const it of items) {
+    if (current.length && it.s >= currentEnd) { clusters.push(current); current = []; currentEnd = -1; }
+    current.push(it);
+    currentEnd = Math.max(currentEnd, it.e);
   }
+  if (current.length) clusters.push(current);
+  for (const cluster of clusters) {
+    const lanes = [];
+    for (const it of cluster) {
+      let lane = lanes.findIndex(end => end <= it.s);
+      if (lane < 0) { lane = lanes.length; lanes.push(0); }
+      lanes[lane] = it.e;
+      it.lane = lane;
+    }
+    cluster.forEach(it => { it.lanes = lanes.length; });
+  }
+  return items;
+}
+
+function renderCalendar() {
+  const ws = ui.weekStart;
+  const days = Array.from({ length: 7 }, (_, i) => addDays(ws, i));
   const today = todayStr();
-  state.records.push({
-    recordId: state.nextRecordId++,
-    userId: user.userId,
-    bookId,
-    borrowDate: today,
-    dueDate: addDays(today, days),
-    returnDate: null,
-    status: "BORROWING"
-  });
-  book.status = "BORROWED";
-  saveState();
-  renderBookDetailPage(bookId, `借書成功。到期日：${addDays(today, days)}`);
-}
+  const hours = HOUR_END - HOUR_START;
+  const minTop = HOUR_START * 60;
+  const maxBottom = HOUR_END * 60;
+  const events = allEvents();
+  const assignments = allAssignments();
+  const wn = weekNo(ws);
+  const thisWeek = fmtDate(ws) === fmtDate(mondayOf(new Date()));
 
-function addDays(dateStr, days) {
-  const date = new Date(dateStr + "T00:00:00");
-  date.setDate(date.getDate() + days);
-  return formatDate(date);
-}
+  const columns = days.map((d, i) => {
+    const ds = fmtDate(d);
+    const items = [];
 
-function returnBook(bookId) {
-  const user = currentUser();
-  const record = state.records.find(item =>
-    item.bookId === bookId &&
-    item.userId === user.userId &&
-    (item.status === "BORROWING" || item.status === "OVERDUE")
-  );
-  if (!record) { renderRecordsPage("還書失敗。"); return; }
-  record.returnDate = todayStr();
-  record.status = "RETURNED";
-  const book = findBook(bookId);
-  if (book) book.status = "AVAILABLE";
-  saveState();
-  renderRecordsPage("還書成功。");
-}
+    events
+      .filter(ev => (ev.date ? ev.date === ds : Number(ev.day) === i + 1))
+      .forEach(ev => {
+        const s = Math.max(minTop, toMin(ev.start));
+        const e = Math.min(maxBottom, Math.max(s + 20, toMin(ev.end)));
+        if (s < maxBottom) items.push({ type: "event", ev, s, e });
+      });
 
-function openHistory(bookId) {
-  updateOverdue();
-  const history = state.records.filter(record => record.bookId === bookId);
-  const historyContent = document.getElementById("historyContent");
-  historyContent.innerHTML = history.length
-    ? history.map(record => `
-        <div class="history-item">
-          <div><strong>借閱者：</strong>${escapeHtml(record.userId)}</div>
-          <div><strong>借閱日：</strong>${escapeHtml(record.borrowDate)}</div>
-          <div><strong>到期日：</strong>${escapeHtml(record.dueDate)}</div>
-          <div><strong>歸還日：</strong>${escapeHtml(record.returnDate || "-")}</div>
-          <div><strong>狀態：</strong><span class="badge ${statusClass(record.status)}">${statusLabel(record.status)}</span></div>
+    assignments
+      .filter(a => a.due && a.due.slice(0, 10) === ds)
+      .forEach(a => {
+        const t = a.due.length > 10 ? toMin(a.due.slice(11, 16)) : 23 * 60 + 59;
+        const s = Math.min(Math.max(minTop, t - 30), maxBottom - 30);
+        items.push({ type: "due", a, s, e: s + 30 });
+      });
+
+    layoutLanes(items);
+
+    const blocks = items.map(it => {
+      const top = ((it.s - minTop) / 60) * HOUR_PX;
+      const height = Math.max(22, ((it.e - it.s) / 60) * HOUR_PX - 2);
+      const width = 100 / it.lanes;
+      const pos = `top:${top}px;height:${height}px;left:calc(${it.lane * width}% + 3px);width:calc(${width}% - 6px)`;
+
+      if (it.type === "due") {
+        const a = it.a;
+        return `<button class="cal-event due ${a.done ? "done" : ""}" style="${pos}" data-action="goto-homework" title="${esc(`截止：${a.title}`)}">⏰ ${esc(a.title)}</button>`;
+      }
+
+      const ev = it.ev;
+      const c = resolveCourse(ev);
+      const minutes = it.e - it.s;
+      return `
+        <button class="cal-event ${c ? "" : "plain"}" style="${pos};${c ? `--c:${c.color}` : ""}"
+          data-action="edit-event" data-id="${esc(ev.id)}" data-date="${ds}">
+          <span class="ev-title">${esc(ev.title)}</span>
+          ${minutes >= 45 ? `<span class="ev-time">${esc(ev.start)}–${esc(ev.end)}</span>` : ""}
+          ${minutes >= 75 && ev.location ? `<span class="ev-loc">${esc(ev.location)}</span>` : ""}
+        </button>`;
+    }).join("");
+
+    let nowLine = "";
+    if (ds === today) {
+      const now = new Date();
+      const m = now.getHours() * 60 + now.getMinutes();
+      if (m >= minTop && m <= maxBottom) nowLine = `<div class="now-line" style="top:${((m - minTop) / 60) * HOUR_PX}px"></div>`;
+    }
+
+    return `<div class="cal-day ${ds === today ? "today" : ""}" data-action="new-event-at" data-date="${ds}">${blocks}${nowLine}</div>`;
+  }).join("");
+
+  const heads = days.map((d, i) => `
+    <div class="cal-dayhead ${i >= 5 ? "weekend" : ""} ${fmtDate(d) === today ? "today" : ""}">
+      <div class="dow">星期${DOW[i]}</div>
+      <div class="dnum">${d.getDate()}</div>
+    </div>`).join("");
+
+  const times = Array.from({ length: hours }, (_, i) =>
+    i === 0 ? "" : `<span style="top:${i * HOUR_PX}px">${pad(HOUR_START + i)}:00</span>`).join("");
+
+  const usedCourses = data.courses.filter(c => events.some(ev => resolveCourse(ev)?.id === c.id));
+  const end = addDays(ws, 6);
+
+  app.innerHTML = `
+    ${notice()}
+    <div class="page-head">
+      <div>
+        <h1 class="display">每週行事曆</h1>
+        <p class="subtitle">點空白處新增行程，點行程可以修改。</p>
+      </div>
+      <div class="spacer"></div>
+      <div class="week-nav">
+        <button class="icon-btn" data-action="week-prev" aria-label="上一週">‹</button>
+        <button class="btn" data-action="week-today" ${thisWeek ? "disabled" : ""}>本週</button>
+        <button class="icon-btn" data-action="week-next" aria-label="下一週">›</button>
+        <span class="week-label">${ws.getFullYear()}/${md(ws)} – ${md(end)}${wn ? `<small>第 ${wn} 週</small>` : ""}</span>
+      </div>
+      <button class="btn btn-primary" data-action="new-event">＋ 新增行程</button>
+    </div>
+
+    <div class="cal-scroll">
+      <div class="cal" style="--hours:${hours};--hour-px:${HOUR_PX}px">
+        <div class="cal-head"><div></div>${heads}</div>
+        <div class="cal-body">
+          <div class="cal-times">${times}</div>
+          ${columns}
         </div>
-      `).join("")
-    : `<div class="history-item">目前沒有借閱紀錄。</div>`;
-  document.getElementById("historyDialog").showModal();
+      </div>
+    </div>
+
+    <div class="legend">
+      ${usedCourses.map(c => `<span><i style="--c:${c.color}"></i>${esc(c.name)}</span>`).join("")}
+      <span><i class="plain"></i>其他行程</span>
+      <span><i class="due"></i>作業截止</span>
+    </div>
+  `;
 }
 
-/* ===================== Admin pages ===================== */
+function openEventDialog({ id = "", date = todayStr(), start = "09:00", end = "10:00" } = {}) {
+  const dlg = document.getElementById("eventDialog");
+  const form = dlg.querySelector("form");
+  form.reset();
+  form.querySelector(".form-error").textContent = "";
+  const ev = id ? allEvents().find(e => e.id === id) : null;
 
-function renderAdminLogin(message = "") {
-  app.innerHTML = layout({
-    title: "管理者登入",
-    showBackHome: true,
-    mode: "admin",
-    message,
-    body: `
-      <div class="card auth-card">
-        <form id="adminLoginForm">
-          <div class="form-row"><label>管理者帳號</label><input class="input" name="adminId" required /></div>
-          <div class="form-row"><label>密碼</label><input class="input" name="password" type="password" required /></div>
-          <div class="center-row"><button class="btn primary" type="submit">登入</button></div>
-          <p class="small-text" style="text-align:center">測試帳號：A001 / admin123</p>
-        </form>
-      </div>
-    `
-  });
-  document.getElementById("adminLoginForm").onsubmit = (event) => {
-    event.preventDefault();
-    const formData = new FormData(event.target);
-    const adminId = (formData.get("adminId") || "").toString().trim();
-    const password = (formData.get("password") || "").toString().trim();
-    const admin = state.admins.find(item =>
-      item.adminId.toLowerCase() === adminId.toLowerCase() &&
-      item.password === password &&
-      item.status === "ACTIVE"
-    );
-    if (!admin) { renderAdminLogin("登入失敗：帳號不存在、密碼錯誤，或帳號未啟用。"); return; }
-    state.currentAdminId = admin.adminId;
-    saveState();
-    renderAdminHome();
+  form.course.innerHTML = courseOptions(ev?.course || "");
+  form.id.value = ev?.id || "";
+  form.title.value = ev?.title || "";
+  form.date.value = ev?.date || date;
+  form.start.value = ev?.start || start;
+  form.end.value = ev?.end || end;
+  form.weekly.checked = ev ? !ev.date : false;
+  form.location.value = ev?.location || "";
+  form.note.value = ev?.note || "";
+
+  dlg.querySelector("#eventDialogTitle").textContent = ev ? "修改行程" : "新增行程";
+  dlg.querySelector('[data-action="delete-event"]').hidden = !ev;
+  dlg.showModal();
+  form.title.focus();
+}
+
+function saveEvent(form) {
+  const err = form.querySelector(".form-error");
+  const title = form.title.value.trim();
+  const date = form.date.value;
+  const start = form.start.value;
+  const end = form.end.value;
+  if (!title || !date || !start || !end) { err.textContent = "請填寫名稱、日期與時間。"; return; }
+  if (toMin(end) <= toMin(start)) { err.textContent = "結束時間要晚於開始時間。"; return; }
+
+  const weekly = form.weekly.checked;
+  const item = {
+    id: form.id.value || uid("ev"),
+    title,
+    course: form.course.value || "",
+    start,
+    end,
+    location: form.location.value.trim(),
+    note: form.note.value.trim(),
+    kind: form.course.value ? "class" : "other",
+    day: weekly ? isoDow(date) : null,
+    date: weekly ? null : date
   };
+  upsertItem("events", data.schedule, item);
+  document.getElementById("eventDialog").close();
+  ui.weekStart = mondayOf(parseDate(date));
+  toast(form.id.value ? "行程已更新" : "已新增行程");
+  render();
 }
 
-function renderAdminHome(message = "") {
-  if (!currentAdmin()) { renderAdminLogin(); return; }
-  updateOverdue();
-  const activeUsers = state.users.filter(user => user.status === "ACTIVE").length;
-  const availableBooks = state.books.filter(book => book.status === "AVAILABLE").length;
-  const activeRecords = state.records.filter(record => record.status === "BORROWING" || record.status === "OVERDUE").length;
-  const overdueRecords = state.records.filter(record => record.status === "OVERDUE").length;
-  app.innerHTML = layout({
-    title: "管理者後台",
-    showBackHome: false,
-    showLogout: true,
-    mode: "admin",
-    message,
-    body: `
-      <div class="stat-grid">
-        <div class="card stat-card"><div>啟用使用者</div><div class="stat-number">${activeUsers}</div></div>
-        <div class="card stat-card"><div>可借書籍</div><div class="stat-number">${availableBooks}</div></div>
-        <div class="card stat-card"><div>借閱中紀錄</div><div class="stat-number">${activeRecords}</div></div>
-        <div class="card stat-card"><div>逾期紀錄</div><div class="stat-number">${overdueRecords}</div></div>
-      </div>
-      <div class="hero-grid">
-        <button class="big-card-btn" data-action="admin-books">書籍管理</button>
-        <button class="big-card-btn" data-action="admin-users">使用者管理</button>
-        <button class="big-card-btn" data-action="admin-records">借還紀錄管理</button>
-        <button class="big-card-btn" data-action="admin-database">資料庫管理</button>
-      </div>
-    `
-  });
-}
+/* ===================== Progress ===================== */
 
-function adminBookResults() {
-  const key = (state.lastAdminBookKeyword || "").trim().toLowerCase();
-  if (!key) return [...state.books];
-  return state.books.filter(book =>
-    String(book.bookId).includes(key) ||
-    book.title.toLowerCase().includes(key) ||
-    book.author.toLowerCase().includes(key) ||
-    book.subject.toLowerCase().includes(key) ||
-    book.isbn.toLowerCase().includes(key)
-  );
-}
+function renderProgress() {
+  const entries = allProgress().sort((a, b) => b.date.localeCompare(a.date) || String(b.id).localeCompare(String(a.id)));
+  const filter = ui.progressCourse;
+  const shown = filter === "all" ? entries : entries.filter(e => resolveCourse(e)?.id === filter);
 
-function renderAdminBooks(message = "") {
-  if (!currentAdmin()) { renderAdminLogin(); return; }
-  const books = adminBookResults();
-  app.innerHTML = layout({
-    title: "書籍管理",
-    showBackHome: true,
-    showLogout: true,
-    mode: "admin",
-    message,
-    body: `
-      <div class="toolbar">
-        <label>關鍵字</label>
-        <input id="adminBookKeyword" class="input" style="width:280px" value="${escapeAttr(state.lastAdminBookKeyword || "")}" placeholder="書名、作者、主題、ISBN 或編號" />
-        <button class="btn primary" data-action="admin-book-search">查詢</button>
-        <button class="btn primary" data-action="admin-add-book">新增書籍</button>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>編號</th><th>書名</th><th>作者</th><th>主題</th><th>ISBN</th><th>狀態</th><th>操作</th></tr></thead>
-          <tbody>
-            ${books.map(book => `
-              <tr class="no-click">
-                <td>${book.bookId}</td><td>${escapeHtml(book.title)}</td><td>${escapeHtml(book.author)}</td><td>${escapeHtml(book.subject)}</td><td>${escapeHtml(book.isbn)}</td>
-                <td><span class="badge ${statusClass(book.status)}">${statusLabel(book.status)}</span></td>
-                <td><div class="admin-actions">
-                  ${book.status !== "REMOVED"
-                    ? `<button class="btn" data-action="admin-remove-book" data-book-id="${book.bookId}">下架</button>`
-                    : `<button class="btn" data-action="admin-restore-book" data-book-id="${book.bookId}">恢復</button>`}
-                </div></td>
-              </tr>
-            `).join("")}
-          </tbody>
-        </table>
-      </div>
-    `
-  });
-}
+  const countFor = id => entries.filter(e => resolveCourse(e)?.id === id).length;
+  const chips = `
+    <div class="chips" role="group" aria-label="篩選科目">
+      <button class="chip" data-action="progress-filter" data-course="all" aria-pressed="${filter === "all"}">全部 <span class="count">${entries.length}</span></button>
+      ${data.courses.map(c => `
+        <button class="chip" style="--c:${c.color}" data-action="progress-filter" data-course="${esc(c.id)}" aria-pressed="${filter === c.id}">
+          <span class="dot"></span>${esc(c.name)} <span class="count">${countFor(c.id)}</span>
+        </button>`).join("")}
+    </div>`;
 
-function renderAdminUsers(message = "") {
-  if (!currentAdmin()) { renderAdminLogin(); return; }
-  app.innerHTML = layout({
-    title: "使用者管理",
-    showBackHome: true,
-    showLogout: true,
-    mode: "admin",
-    message,
-    body: `
-      <div class="message">提示：點擊任一使用者資料列，可以查看該使用者的帳號與密碼。</div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>學號</th><th>姓名</th><th>權限</th><th>狀態</th><th>未歸還數</th><th>操作</th></tr></thead>
-          <tbody>
-            ${state.users.map(user => {
-              const activeCount = state.records.filter(record =>
-                record.userId === user.userId &&
-                (record.status === "BORROWING" || record.status === "OVERDUE")
-              ).length;
-              return `
-                <tr data-action="admin-show-user-credentials" data-user-id="${escapeAttr(user.userId)}">
-                  <td>${escapeHtml(user.userId)}</td>
-                  <td>${escapeHtml(user.name)}</td>
-                  <td><span class="badge ${statusClass(user.role)}">${statusLabel(user.role)}</span></td>
-                  <td><span class="badge ${statusClass(user.status)}">${statusLabel(user.status)}</span></td>
-                  <td>${activeCount}</td>
-                  <td><div class="admin-actions">
-                    ${user.status === "ACTIVE"
-                      ? `<button class="btn" data-action="admin-suspend-user" data-user-id="${escapeAttr(user.userId)}">停權</button>`
-                      : `<button class="btn" data-action="admin-restore-user" data-user-id="${escapeAttr(user.userId)}">復權</button>`}
-                    <button class="btn danger" data-action="admin-delete-user" data-user-id="${escapeAttr(user.userId)}">註銷帳號</button>
-                  </div></td>
-                </tr>
-              `;
-            }).join("")}
-          </tbody>
-        </table>
-      </div>
-    `
-  });
-}
+  const overview = filter === "all" ? `
+    <div class="course-grid">
+      ${data.courses.map(c => {
+        const latest = entries.find(e => resolveCourse(e)?.id === c.id);
+        return `
+          <button class="course-card" style="--c:${c.color}" data-action="progress-filter" data-course="${esc(c.id)}">
+            <h3>${esc(c.name)}</h3>
+            <span class="latest">${latest ? esc(latest.title || latest.content.split("\n")[0]) : "還沒有紀錄"}</span>
+            <span class="meta">${latest ? `最近：${mdDow(latest.date)} · 共 ${countFor(c.id)} 筆` : "—"}</span>
+          </button>`;
+      }).join("")}
+    </div>` : "";
 
-function showUserCredentials(userId) {
-  const user = findUser(userId);
-  if (!user) { alert("找不到該使用者。"); return; }
-  alert(
-    `使用者帳密\n\n` +
-    `學號：${user.userId}\n` +
-    `姓名：${user.name}\n` +
-    `密碼：${user.password}\n` +
-    `權限：${statusLabel(user.role)}\n` +
-    `狀態：${statusLabel(user.status)}`
-  );
-}
-
-function renderAdminRecords(message = "") {
-  if (!currentAdmin()) { renderAdminLogin(); return; }
-  updateOverdue();
-  const filter = state.lastAdminRecordFilter || "全部";
-  const records = state.records.filter(record => filter === "全部" || record.status === filter);
-  app.innerHTML = layout({
-    title: "借還紀錄管理",
-    showBackHome: true,
-    showLogout: true,
-    mode: "admin",
-    message,
-    body: `
-      <div class="toolbar">
-        <label>狀態篩選</label>
-        <select id="adminRecordFilter" class="select" style="width:150px">
-          ${["全部", "BORROWING", "OVERDUE", "RETURNED"].map(item => `<option value="${item}" ${item === filter ? "selected" : ""}>${item === "全部" ? "全部" : statusLabel(item)}</option>`).join("")}
-        </select>
-        <button class="btn primary" data-action="admin-record-filter">篩選</button>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>紀錄</th><th>學號</th><th>姓名</th><th>書名</th><th>借閱日</th><th>到期日</th><th>歸還日</th><th>狀態</th></tr></thead>
-          <tbody>
-            ${records.map(record => {
-              const user = findUser(record.userId);
-              const book = findBook(record.bookId);
-              return `
-                <tr class="no-click">
-                  <td>${record.recordId}</td><td>${escapeHtml(record.userId)}</td><td>${escapeHtml(user?.name || "-")}</td><td>${escapeHtml(book?.title || "-")}</td>
-                  <td>${escapeHtml(record.borrowDate)}</td><td>${escapeHtml(record.dueDate)}</td><td>${escapeHtml(record.returnDate || "-")}</td>
-                  <td><span class="badge ${statusClass(record.status)}">${statusLabel(record.status)}</span></td>
-                </tr>
-              `;
-            }).join("")}
-          </tbody>
-        </table>
-      </div>
-    `
-  });
-}
-
-function renderDatabasePage(message = "") {
-  if (!currentAdmin()) { renderAdminLogin(); return; }
-  const size = new Blob([JSON.stringify(state)]).size;
-  app.innerHTML = layout({
-    title: "資料庫管理",
-    showBackHome: true,
-    showLogout: true,
-    mode: "admin",
-    message,
-    body: `
-      <div class="card" style="padding:20px;margin-bottom:20px">
-        <h2 style="margin-top:0">localStorage 暫存資料庫</h2>
-        <p>目前靜態網頁版本使用瀏覽器 <strong>localStorage</strong> 當作暫時資料庫。</p>
-        <p class="small-text">Storage Key：${escapeHtml(STORAGE_KEY)}</p>
-        <p class="small-text">資料大小：約 ${size} bytes</p>
-      </div>
-      <div class="stat-grid">
-        <div class="card stat-card"><div>管理者</div><div class="stat-number">${state.admins.length}</div></div>
-        <div class="card stat-card"><div>使用者</div><div class="stat-number">${state.users.length}</div></div>
-        <div class="card stat-card"><div>書籍</div><div class="stat-number">${state.books.length}</div></div>
-        <div class="card stat-card"><div>借還紀錄</div><div class="stat-number">${state.records.length}</div></div>
-      </div>
-      <div class="action-row">
-        <button class="btn primary" data-action="export-db">匯出資料庫 JSON</button>
-        <button class="btn" data-action="reset-db">重設示範資料</button>
-      </div>
-    `
-  });
-}
-
-function addBookByPrompt() {
-  const title = prompt("請輸入書名");
-  if (!title) return;
-  const author = prompt("請輸入作者") || "";
-  const subject = prompt("請輸入主題") || "";
-  const isbn = prompt("請輸入 ISBN") || "";
-  const publisher = prompt("請輸入出版社") || "";
-  state.books.push({ bookId: state.nextBookId++, title, isbn, author, subject, publisher, status: "AVAILABLE" });
-  saveState();
-  renderAdminBooks("新增書籍成功。");
-}
-
-function deleteUserAccount(userId) {
-  const user = findUser(userId);
-  if (!user) { renderAdminUsers("找不到該使用者。"); return; }
-  const hasActiveBorrow = state.records.some(record =>
-    record.userId === userId &&
-    (record.status === "BORROWING" || record.status === "OVERDUE")
-  );
-  if (hasActiveBorrow) {
-    alert("此使用者仍有未歸還書籍，不能註銷帳號。");
-    return;
+  // group by week
+  const groups = [];
+  for (const e of shown) {
+    const ws = fmtDate(mondayOf(parseDate(e.date)));
+    let g = groups.find(x => x.ws === ws);
+    if (!g) { g = { ws, items: [] }; groups.push(g); }
+    g.items.push(e);
   }
-  if (!confirm(`確定要註銷「${user.name}（${user.userId}）」的帳號嗎？\n\n註銷後會從使用者清單移除，但歷史借閱紀錄會保留。`)) return;
-  state.users = state.users.filter(item => item.userId !== userId);
-  saveState();
-  renderAdminUsers("使用者帳號已註銷。");
+
+  const list = groups.length ? groups.map(g => {
+    const ws = parseDate(g.ws);
+    const wn = weekNo(ws);
+    return `
+      <section class="week-group">
+        <h2>${wn ? `第 ${wn} 週` : `${md(ws)} 那週`}<small>${md(ws)} – ${md(addDays(ws, 6))}</small></h2>
+        <div class="entry-list">
+          ${g.items.map(e => {
+            const c = resolveCourse(e);
+            return `
+              <article class="entry" style="--c:${c ? c.color : "var(--muted)"}">
+                <div class="entry-head">
+                  ${courseTag(e)}
+                  ${e.title ? `<h3>${esc(e.title)}</h3>` : ""}
+                  <span class="entry-date">${mdDow(e.date)}</span>
+                  <span class="spacer"></span>
+                  <button class="btn btn-sm" data-action="edit-progress" data-id="${esc(e.id)}">編輯</button>
+                </div>
+                <p class="entry-content">${esc(e.content)}</p>
+                ${e.next ? `<p class="entry-next"><strong>下次接續</strong>${esc(e.next)}</p>` : ""}
+              </article>`;
+          }).join("")}
+        </div>
+      </section>`;
+  }).join("") : `
+    <div class="empty">
+      <p>${filter === "all" ? "還沒有上課紀錄。" : "這科還沒有上課紀錄。"}</p>
+      <button class="btn btn-primary" data-action="new-progress">＋ 新增第一筆</button>
+    </div>`;
+
+  app.innerHTML = `
+    ${notice()}
+    <div class="page-head">
+      <div>
+        <h1 class="display">讀書進度</h1>
+        <p class="subtitle">每週上課教了什麼，一科一科記下來。</p>
+      </div>
+      <button class="btn btn-primary" data-action="new-progress">＋ 新增上課紀錄</button>
+    </div>
+    <div class="tip">
+      <span class="tip-icon" aria-hidden="true">💬</span>
+      <p>不想自己打字？把上課內容（文字或講義照片）傳給 Claude，說「幫我記到讀書進度」，Claude 會整理好寫進網站。</p>
+    </div>
+    ${overview}
+    <div class="toolbar">${chips}</div>
+    ${list}
+  `;
 }
 
-function exportDatabase() {
-  const json = JSON.stringify(state, null, 2);
-  const blob = new Blob([json], { type: "application/json" });
+function openProgressDialog(id = "") {
+  const dlg = document.getElementById("progressDialog");
+  const form = dlg.querySelector("form");
+  form.reset();
+  form.querySelector(".form-error").textContent = "";
+  const e = id ? allProgress().find(x => x.id === id) : null;
+  const preset = ui.progressCourse !== "all" ? ui.progressCourse : "";
+
+  form.course.innerHTML = courseOptions(e ? (resolveCourse(e)?.id || "") : preset, { allowEmpty: false });
+  form.id.value = e?.id || "";
+  form.date.value = e?.date || todayStr();
+  form.title.value = e?.title || "";
+  form.content.value = e?.content || "";
+  form.next.value = e?.next || "";
+
+  dlg.querySelector("#progressDialogTitle").textContent = e ? "編輯上課紀錄" : "新增上課紀錄";
+  dlg.querySelector('[data-action="delete-progress"]').hidden = !e;
+  dlg.showModal();
+  (e ? form.content : form.title).focus();
+}
+
+function saveProgress(form) {
+  const err = form.querySelector(".form-error");
+  const content = form.content.value.trim();
+  if (!form.course.value || !form.date.value || !content) { err.textContent = "請選擇科目、日期，並填寫上課內容。"; return; }
+  const item = {
+    id: form.id.value || uid("p"),
+    course: form.course.value,
+    date: form.date.value,
+    title: form.title.value.trim(),
+    content,
+    next: form.next.value.trim()
+  };
+  upsertItem("progress", data.progress, item);
+  document.getElementById("progressDialog").close();
+  toast(form.id.value ? "紀錄已更新" : "已新增上課紀錄");
+  render();
+}
+
+/* ===================== Homework ===================== */
+
+function dueInfo(a) {
+  if (!a.due) return { cls: "", date: "沒有截止日", left: "" };
+  const hasTime = a.due.length > 10;
+  const dueAt = hasTime ? new Date(a.due) : new Date(`${a.due}T23:59:59`);
+  const now = new Date();
+  const ms = dueAt - now;
+  const days = Math.floor((parseDate(a.due.slice(0, 10)) - parseDate(todayStr())) / 86400000);
+  let left;
+  if (ms < 0) left = days < 0 ? `逾期 ${-days} 天` : "已過截止時間";
+  else if (days === 0) left = ms < 3600000 ? `剩 ${Math.max(1, Math.round(ms / 60000))} 分鐘` : `今天 · 剩 ${Math.round(ms / 3600000)} 小時`;
+  else if (days === 1) left = "明天";
+  else left = `還有 ${days} 天`;
+  const cls = a.done ? "" : ms < 0 ? "late" : days <= 2 ? "soon" : "";
+  return { cls, date: `${mdDow(a.due.slice(0, 10))}${hasTime ? ` ${a.due.slice(11, 16)}` : ""}`, left, ms };
+}
+
+function renderHomework() {
+  let list = allAssignments();
+  if (ui.hwCourse !== "all") list = list.filter(a => resolveCourse(a)?.id === ui.hwCourse);
+
+  const todo = list.filter(a => !a.done);
+  const done = list.filter(a => a.done);
+  const byDue = (a, b) => (a.due || "9999").localeCompare(b.due || "9999");
+  const nowMs = Date.now();
+  const weekLater = nowMs + 7 * 86400000;
+  const dueMs = a => (a.due ? new Date(a.due.length > 10 ? a.due : `${a.due}T23:59:59`).getTime() : null);
+
+  const groups = [];
+  if (ui.hwFilter === "todo" || ui.hwFilter === "all") {
+    const sorted = [...todo].sort(byDue);
+    groups.push({ key: "overdue", title: "已逾期", items: sorted.filter(a => a.due && dueMs(a) < nowMs) });
+    groups.push({ key: "week", title: "7 天內到期", items: sorted.filter(a => a.due && dueMs(a) >= nowMs && dueMs(a) <= weekLater) });
+    groups.push({ key: "later", title: "之後", items: sorted.filter(a => a.due && dueMs(a) > weekLater) });
+    groups.push({ key: "nodue", title: "沒有截止日", items: sorted.filter(a => !a.due) });
+  }
+  if (ui.hwFilter === "done" || ui.hwFilter === "all") {
+    groups.push({ key: "done", title: "已完成", items: [...done].sort((a, b) => byDue(b, a)) });
+  }
+
+  const item = a => {
+    const info = dueInfo(a);
+    const url = safeUrl(a.url);
+    const isCool = a.source === "cool";
+    return `
+      <li class="hw-item ${a.done ? "done" : ""}">
+        <button class="hw-check" data-action="toggle-homework" data-id="${esc(a.id)}" aria-pressed="${!!a.done}" aria-label="${a.done ? "標記為未完成" : "標記為完成"}">✓</button>
+        <div class="hw-main">
+          <div class="hw-title">${url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(a.title)} ↗</a>` : esc(a.title)}</div>
+          <div class="hw-meta">
+            ${courseTag(a)}
+            ${isCool ? `<span class="badge">NTU COOL</span>` : ""}
+            ${isCool && a.submitted ? `<span>已繳交</span>` : ""}
+          </div>
+          ${a.note ? `<p class="hw-note">${esc(a.note)}</p>` : ""}
+        </div>
+        <div class="hw-due ${info.cls}">
+          <strong>${esc(info.date)}</strong>
+          <span class="left">${esc(info.left)}</span>
+          <div class="hw-actions">
+            <button class="btn btn-sm" data-action="edit-homework" data-id="${esc(a.id)}">${isCool ? "備註" : "編輯"}</button>
+          </div>
+        </div>
+      </li>`;
+  };
+
+  const shownGroups = groups.filter(g => g.items.length);
+  const body = shownGroups.length ? shownGroups.map(g => `
+      <section class="hw-group ${g.key}">
+        <h2>${esc(g.title)} <span class="count">${g.items.length}</span></h2>
+        <ul class="hw-list">${g.items.map(item).join("")}</ul>
+      </section>`).join("") : `
+      <div class="empty">
+        <p>${ui.hwFilter === "done" ? "還沒有完成的作業。" : "目前沒有待交的作業 🎉"}</p>
+        <button class="btn btn-primary" data-action="new-homework">＋ 新增作業</button>
+      </div>`;
+
+  const synced = data.cool.syncedAt ? new Date(data.cool.syncedAt) : null;
+  const syncText = synced
+    ? `NTU COOL 上次同步：${synced.getFullYear()}/${md(synced)} ${pad(synced.getHours())}:${pad(synced.getMinutes())}`
+    : "NTU COOL 尚未同步（設定好 token 後每天自動同步）";
+
+  const filterBtn = (key, label, n) =>
+    `<button class="chip" data-action="hw-filter" data-filter="${key}" aria-pressed="${ui.hwFilter === key}">${label}${n != null ? ` <span class="count">${n}</span>` : ""}</button>`;
+
+  app.innerHTML = `
+    ${notice()}
+    <div class="page-head">
+      <div>
+        <h1 class="display">作業</h1>
+        <p class="subtitle sync-line">${esc(syncText)}</p>
+      </div>
+      <button class="btn btn-primary" data-action="new-homework">＋ 新增作業</button>
+    </div>
+    <div class="toolbar">
+      <div class="chips" role="group" aria-label="篩選">
+        ${filterBtn("todo", "未完成", todo.length)}
+        ${filterBtn("done", "已完成", done.length)}
+        ${filterBtn("all", "全部")}
+      </div>
+      <span class="spacer"></span>
+      <span class="filter-group">
+        <label class="muted" for="hwCourse">科目</label>
+        <select id="hwCourse" class="input" data-change="hw-course">
+          <option value="all">全部科目</option>
+          ${courseOptions(ui.hwCourse, { allowEmpty: false })}
+        </select>
+      </span>
+    </div>
+    ${body}
+  `;
+}
+
+function openHomeworkDialog(id = "") {
+  const dlg = document.getElementById("homeworkDialog");
+  const form = dlg.querySelector("form");
+  form.reset();
+  form.querySelector(".form-error").textContent = "";
+  const a = id ? allAssignments().find(x => x.id === id) : null;
+  const isCool = a?.source === "cool";
+
+  form.course.innerHTML = courseOptions(a ? (resolveCourse(a)?.id || "") : (ui.hwCourse !== "all" ? ui.hwCourse : ""));
+  form.id.value = a?.id || "";
+  form.title.value = a?.title || "";
+  form.dueDate.value = a?.due ? a.due.slice(0, 10) : "";
+  form.dueTime.value = a?.due && a.due.length > 10 ? a.due.slice(11, 16) : (a ? "" : "23:59");
+  form.url.value = a?.url || "";
+  form.note.value = a?.note || "";
+
+  // NTU COOL 的作業只能加備註，其他欄位以 COOL 為準
+  for (const name of ["title", "course", "dueDate", "dueTime", "url"]) form[name].disabled = isCool;
+
+  dlg.querySelector("#homeworkDialogTitle").textContent = isCool ? "NTU COOL 作業" : a ? "編輯作業" : "新增作業";
+  dlg.querySelector('[data-action="delete-homework"]').hidden = !a || isCool;
+  dlg.showModal();
+  (isCool ? form.note : form.title).focus();
+}
+
+function saveHomework(form) {
+  const err = form.querySelector(".form-error");
+  const existing = form.id.value ? allAssignments().find(x => x.id === form.id.value) : null;
+
+  if (existing?.source === "cool") {
+    upsertItem("assignments", assignmentBase(), { id: existing.id, note: form.note.value.trim() });
+  } else {
+    const title = form.title.value.trim();
+    if (!title) { err.textContent = "請填寫作業名稱。"; return; }
+    const date = form.dueDate.value;
+    const time = form.dueTime.value;
+    upsertItem("assignments", assignmentBase(), {
+      id: existing?.id || uid("hw"),
+      source: "manual",
+      title,
+      course: form.course.value || "",
+      due: date ? (time ? `${date}T${time}` : date) : "",
+      url: form.url.value.trim(),
+      note: form.note.value.trim(),
+      done: existing?.done || false
+    });
+  }
+  document.getElementById("homeworkDialog").close();
+  toast(existing ? "作業已更新" : "已新增作業");
+  render();
+}
+
+/* ===================== Settings ===================== */
+
+function localCounts() {
+  return COLLECTIONS.map(k => local[k].added.length + Object.keys(local[k].patch).length + local[k].removed.length);
+}
+
+function openSettings() {
+  const dlg = document.getElementById("settingsDialog");
+  const form = dlg.querySelector("form");
+  form.semesterStart.value = local.settings.semesterStart || "";
+  const [ev, pr, hw] = localCounts();
+  dlg.querySelector("#localSummary").textContent =
+    ev + pr + hw ? `目前本機有：行程 ${ev} 項、上課紀錄 ${pr} 項、作業 ${hw} 項變更。` : "目前沒有本機變更。";
+  dlg.showModal();
+}
+
+function exportLocal() {
+  const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), ...local }, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = "library-system-database.json";
+  a.download = `讀書手帳-本機資料-${todayStr()}.json`;
   a.click();
   URL.revokeObjectURL(url);
 }
 
-document.getElementById("closeHistoryBtn").onclick = () => {
-  document.getElementById("historyDialog").close();
-};
+/* ===================== Events ===================== */
 
-document.addEventListener("click", event => {
-  const target = event.target.closest("[data-action]");
-  if (!target) return;
-  const action = target.dataset.action;
+document.addEventListener("click", e => {
+  const t = e.target.closest("[data-action]");
+  if (!t) return;
+  const action = t.dataset.action;
+  const id = t.dataset.id;
 
-  if (action === "home") currentUser() ? renderHomePage() : renderStartPage();
-  else if (action === "goto-auth") renderAuthPage("register");
-  else if (action === "goto-admin") renderAdminLogin();
-  else if (action === "switch-auth") renderAuthPage(target.dataset.mode);
-  else if (action === "logout") { state.currentUserId = null; saveState(); renderAuthPage("login"); }
-  else if (action === "goto-search") renderSearchPage();
-  else if (action === "goto-records") renderRecordsPage();
-  else if (action === "do-search") renderSearchPage(document.getElementById("searchField").value, document.getElementById("searchKeyword").value);
-  else if (action === "open-book") renderBookDetailPage(Number(target.dataset.bookId));
-  else if (action === "back-search") renderSearchPage(state.lastSearchField, state.lastSearchKeyword);
-  else if (action === "view-history") openHistory(Number(target.dataset.bookId));
-  else if (action === "borrow-book") borrowBook(Number(target.dataset.bookId), Number(document.getElementById("borrowDays").value));
-  else if (action === "return-book") returnBook(Number(target.dataset.bookId));
+  switch (action) {
+    case "close-dialog": t.closest("dialog").close(); break;
+    case "open-settings": openSettings(); break;
 
-  else if (action === "admin-home") renderAdminHome();
-  else if (action === "admin-logout") { state.currentAdminId = null; saveState(); renderAdminLogin("已登出。"); }
-  else if (action === "admin-books") renderAdminBooks();
-  else if (action === "admin-users") renderAdminUsers();
-  else if (action === "admin-records") renderAdminRecords();
-  else if (action === "admin-database") renderDatabasePage();
-  else if (action === "admin-book-search") { state.lastAdminBookKeyword = document.getElementById("adminBookKeyword").value; saveState(); renderAdminBooks(); }
-  else if (action === "admin-add-book") addBookByPrompt();
-  else if (action === "admin-remove-book") {
-    const book = findBook(target.dataset.bookId);
-    if (book && confirm(`確定下架「${book.title}」嗎？`)) { book.status = "REMOVED"; saveState(); renderAdminBooks("書籍已下架。"); }
-  }
-  else if (action === "admin-restore-book") {
-    const book = findBook(target.dataset.bookId);
-    if (book) {
-      const active = state.records.some(record => Number(record.bookId) === Number(book.bookId) && !record.returnDate);
-      book.status = active ? "BORROWED" : "AVAILABLE";
-      saveState();
-      renderAdminBooks("書籍已恢復。");
+    case "week-prev": ui.weekStart = addDays(ui.weekStart, -7); render(); break;
+    case "week-next": ui.weekStart = addDays(ui.weekStart, 7); render(); break;
+    case "week-today": ui.weekStart = mondayOf(new Date()); render(); break;
+    case "new-event": openEventDialog({ date: fmtDate(new Date()) >= fmtDate(ui.weekStart) && fmtDate(new Date()) <= fmtDate(addDays(ui.weekStart, 6)) ? todayStr() : fmtDate(ui.weekStart) }); break;
+    case "new-event-at": {
+      if (e.target !== t) break; // 點到行程本身時不新增
+      const y = e.clientY - t.getBoundingClientRect().top;
+      const m = Math.min((HOUR_END - 1) * 60, HOUR_START * 60 + Math.floor((y / HOUR_PX) * 2) * 30);
+      openEventDialog({ date: t.dataset.date, start: fromMin(m), end: fromMin(m + 60) });
+      break;
     }
-  }
-  else if (action === "admin-show-user-credentials") showUserCredentials(target.dataset.userId);
-  else if (action === "admin-suspend-user") {
-    event.stopPropagation();
-    const user = findUser(target.dataset.userId);
-    if (user && confirm(`確定停權 ${user.name} 嗎？`)) { user.status = "SUSPENDED"; saveState(); renderAdminUsers("使用者已停權。"); }
-  }
-  else if (action === "admin-restore-user") {
-    event.stopPropagation();
-    const user = findUser(target.dataset.userId);
-    if (user) { user.status = "ACTIVE"; saveState(); renderAdminUsers("使用者已復權。"); }
-  }
-  else if (action === "admin-delete-user") {
-    event.stopPropagation();
-    deleteUserAccount(target.dataset.userId);
-  }
-  else if (action === "admin-record-filter") { state.lastAdminRecordFilter = document.getElementById("adminRecordFilter").value; saveState(); renderAdminRecords(); }
-  else if (action === "export-db") exportDatabase();
-  else if (action === "reset-db") {
-    if (confirm("確定要重設所有示範資料嗎？")) {
-      state = normalizeState(clone(seedState));
-      state.currentAdminId = "A001";
-      saveState();
-      renderDatabasePage("資料庫已重設。");
+    case "edit-event": openEventDialog({ id, date: t.dataset.date }); break;
+    case "delete-event": {
+      const form = t.closest("form");
+      const ev = allEvents().find(x => x.id === form.id.value);
+      if (ev && confirm(`確定刪除「${ev.title}」${ev.date ? "" : "（每週的這個時段都會一起刪除）"}嗎？`)) {
+        removeItem("events", ev.id);
+        t.closest("dialog").close();
+        toast("已刪除行程");
+        render();
+      }
+      break;
     }
+    case "goto-homework": location.hash = "#/homework"; break;
+
+    case "progress-filter": ui.progressCourse = t.dataset.course; render(); window.scrollTo({ top: 0 }); break;
+    case "new-progress": openProgressDialog(); break;
+    case "edit-progress": openProgressDialog(id); break;
+    case "delete-progress": {
+      const form = t.closest("form");
+      if (confirm("確定刪除這筆上課紀錄嗎？")) {
+        removeItem("progress", form.id.value);
+        t.closest("dialog").close();
+        toast("已刪除紀錄");
+        render();
+      }
+      break;
+    }
+
+    case "hw-filter": ui.hwFilter = t.dataset.filter; render(); break;
+    case "new-homework": openHomeworkDialog(); break;
+    case "edit-homework": openHomeworkDialog(id); break;
+    case "toggle-homework": {
+      const a = allAssignments().find(x => x.id === id);
+      if (a) {
+        upsertItem("assignments", assignmentBase(), { id, done: !a.done });
+        toast(a.done ? "已標記為未完成" : "完成！");
+        render();
+      }
+      break;
+    }
+    case "delete-homework": {
+      const form = t.closest("form");
+      if (confirm("確定刪除這項作業嗎？")) {
+        removeItem("assignments", form.id.value);
+        t.closest("dialog").close();
+        toast("已刪除作業");
+        render();
+      }
+      break;
+    }
+
+    case "export-local": exportLocal(); break;
+    case "clear-local":
+      if (confirm("確定清除這台裝置上新增或修改的所有資料嗎？（repo 裡的資料不受影響）")) {
+        local = normalizeLocal({ settings: local.settings });
+        saveLocal();
+        t.closest("dialog").close();
+        toast("已清除本機資料");
+        render();
+      }
+      break;
   }
 });
 
-renderStartPage();
+document.addEventListener("submit", e => {
+  const form = e.target;
+  const kind = form.dataset.form;
+  if (!kind) return;
+  e.preventDefault();
+  if (kind === "event") saveEvent(form);
+  else if (kind === "progress") saveProgress(form);
+  else if (kind === "homework") saveHomework(form);
+  else if (kind === "settings") {
+    local.settings.semesterStart = form.semesterStart.value;
+    saveLocal();
+    form.closest("dialog").close();
+    toast("設定已儲存");
+    render();
+  }
+});
+
+document.addEventListener("change", e => {
+  if (e.target.dataset.change === "hw-course") { ui.hwCourse = e.target.value; render(); }
+  if (e.target.id === "importFile") {
+    const file = e.target.files[0];
+    if (!file) return;
+    file.text().then(text => {
+      const parsed = JSON.parse(text);
+      delete parsed.exportedAt;
+      local = normalizeLocal(parsed);
+      saveLocal();
+      document.getElementById("settingsDialog").close();
+      toast("匯入完成");
+      render();
+    }).catch(() => toast("匯入失敗：檔案格式不正確"));
+    e.target.value = "";
+  }
+});
+
+// 點對話框外面的背景關閉
+document.querySelectorAll("dialog").forEach(dlg => {
+  dlg.addEventListener("click", e => { if (e.target === dlg) dlg.close(); });
+});
+
+window.addEventListener("hashchange", () => { render(); window.scrollTo({ top: 0 }); });
+
+// 每分鐘更新一次「現在時間」線與倒數
+setInterval(() => {
+  if (!document.querySelector("dialog[open]") && route() !== "progress") render();
+}, 60000);
+
+loadData().then(render);

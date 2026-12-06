@@ -3,20 +3,196 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>圖書館借還書系統</title>
+  <meta name="theme-color" content="#f5efe4" />
+  <title>讀書手帳</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@700;900&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div id="app"></div>
-  <dialog id="historyDialog" class="modal">
-    <div class="modal-content">
-      <div class="modal-header">
-        <h3>書籍借閱紀錄</h3>
-        <button class="icon-btn" id="closeHistoryBtn" type="button" aria-label="Close">✕</button>
-      </div>
-      <div id="historyContent" class="history-list"></div>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="#/calendar">
+        <span class="brand-mark" aria-hidden="true">書</span>
+        <span class="brand-name">讀書手帳</span>
+      </a>
+      <nav class="nav" aria-label="主選單">
+        <a href="#/calendar" data-route="calendar"><span class="nav-icon" aria-hidden="true">▦</span><span>行事曆</span></a>
+        <a href="#/progress" data-route="progress"><span class="nav-icon" aria-hidden="true">✎</span><span>讀書進度</span></a>
+        <a href="#/homework" data-route="homework"><span class="nav-icon" aria-hidden="true">☑</span><span>作業</span></a>
+      </nav>
+      <button class="icon-btn" type="button" data-action="open-settings" aria-label="設定" title="設定">⚙</button>
     </div>
+  </header>
+
+  <main id="app" class="container" tabindex="-1">
+    <p class="muted">載入中…</p>
+  </main>
+
+  <!-- Calendar event -->
+  <dialog id="eventDialog" class="modal" aria-labelledby="eventDialogTitle">
+    <form class="modal-body" data-form="event" novalidate>
+      <div class="modal-head">
+        <h2 id="eventDialogTitle">新增行程</h2>
+        <button class="icon-btn" type="button" data-action="close-dialog" aria-label="關閉">✕</button>
+      </div>
+      <input type="hidden" name="id" />
+      <div class="field">
+        <label for="e-title">名稱 <span class="req">*</span></label>
+        <input id="e-title" class="input" name="title" required autocomplete="off" placeholder="例如：熱力學、讀書會、社團" />
+      </div>
+      <div class="field">
+        <label for="e-course">科目</label>
+        <select id="e-course" class="input" name="course" data-course-select></select>
+      </div>
+      <div class="field-row three">
+        <div class="field">
+          <label for="e-date">日期 <span class="req">*</span></label>
+          <input id="e-date" class="input" name="date" type="date" required />
+        </div>
+        <div class="field">
+          <label for="e-start">開始 <span class="req">*</span></label>
+          <input id="e-start" class="input" name="start" type="time" step="300" required />
+        </div>
+        <div class="field">
+          <label for="e-end">結束 <span class="req">*</span></label>
+          <input id="e-end" class="input" name="end" type="time" step="300" required />
+        </div>
+      </div>
+      <label class="check">
+        <input type="checkbox" name="weekly" />
+        <span>每週重複（同一個星期幾）</span>
+      </label>
+      <div class="field">
+        <label for="e-location">地點</label>
+        <input id="e-location" class="input" name="location" autocomplete="off" />
+      </div>
+      <div class="field">
+        <label for="e-note">備註</label>
+        <textarea id="e-note" class="input" name="note" rows="2"></textarea>
+      </div>
+      <p class="form-error" role="alert"></p>
+      <div class="modal-foot">
+        <button class="btn btn-danger mr-auto" type="button" data-action="delete-event" hidden>刪除</button>
+        <button class="btn" type="button" data-action="close-dialog">取消</button>
+        <button class="btn btn-primary" type="submit">儲存</button>
+      </div>
+    </form>
   </dialog>
+
+  <!-- Progress entry -->
+  <dialog id="progressDialog" class="modal" aria-labelledby="progressDialogTitle">
+    <form class="modal-body" data-form="progress" novalidate>
+      <div class="modal-head">
+        <h2 id="progressDialogTitle">新增上課紀錄</h2>
+        <button class="icon-btn" type="button" data-action="close-dialog" aria-label="關閉">✕</button>
+      </div>
+      <input type="hidden" name="id" />
+      <div class="field-row">
+        <div class="field">
+          <label for="p-course">科目 <span class="req">*</span></label>
+          <select id="p-course" class="input" name="course" data-course-select required></select>
+        </div>
+        <div class="field">
+          <label for="p-date">上課日期 <span class="req">*</span></label>
+          <input id="p-date" class="input" name="date" type="date" required />
+        </div>
+      </div>
+      <div class="field">
+        <label for="p-title">主題 / 章節</label>
+        <input id="p-title" class="input" name="title" autocomplete="off" placeholder="例如：Ch.5 熱力學第二定律" />
+      </div>
+      <div class="field">
+        <label for="p-content">上課內容 <span class="req">*</span></label>
+        <textarea id="p-content" class="input" name="content" rows="7" required placeholder="這堂課教了什麼、講義頁碼、老師強調的重點…"></textarea>
+      </div>
+      <div class="field">
+        <label for="p-next">下次要接續 / 待釐清</label>
+        <textarea id="p-next" class="input" name="next" rows="2"></textarea>
+      </div>
+      <p class="form-error" role="alert"></p>
+      <div class="modal-foot">
+        <button class="btn btn-danger mr-auto" type="button" data-action="delete-progress" hidden>刪除</button>
+        <button class="btn" type="button" data-action="close-dialog">取消</button>
+        <button class="btn btn-primary" type="submit">儲存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Homework -->
+  <dialog id="homeworkDialog" class="modal" aria-labelledby="homeworkDialogTitle">
+    <form class="modal-body" data-form="homework" novalidate>
+      <div class="modal-head">
+        <h2 id="homeworkDialogTitle">新增作業</h2>
+        <button class="icon-btn" type="button" data-action="close-dialog" aria-label="關閉">✕</button>
+      </div>
+      <input type="hidden" name="id" />
+      <div class="field">
+        <label for="h-title">作業名稱 <span class="req">*</span></label>
+        <input id="h-title" class="input" name="title" required autocomplete="off" placeholder="例如：HW3、期中報告" />
+      </div>
+      <div class="field">
+        <label for="h-course">科目</label>
+        <select id="h-course" class="input" name="course" data-course-select></select>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="h-date">截止日期</label>
+          <input id="h-date" class="input" name="dueDate" type="date" />
+        </div>
+        <div class="field">
+          <label for="h-time">截止時間</label>
+          <input id="h-time" class="input" name="dueTime" type="time" step="60" />
+        </div>
+      </div>
+      <div class="field">
+        <label for="h-url">連結</label>
+        <input id="h-url" class="input" name="url" type="url" autocomplete="off" placeholder="https://" />
+      </div>
+      <div class="field">
+        <label for="h-note">備註</label>
+        <textarea id="h-note" class="input" name="note" rows="3" placeholder="範圍、題號、繳交方式…"></textarea>
+      </div>
+      <p class="form-error" role="alert"></p>
+      <div class="modal-foot">
+        <button class="btn btn-danger mr-auto" type="button" data-action="delete-homework" hidden>刪除</button>
+        <button class="btn" type="button" data-action="close-dialog">取消</button>
+        <button class="btn btn-primary" type="submit">儲存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Settings -->
+  <dialog id="settingsDialog" class="modal" aria-labelledby="settingsTitle">
+    <form class="modal-body" data-form="settings">
+      <div class="modal-head">
+        <h2 id="settingsTitle">設定</h2>
+        <button class="icon-btn" type="button" data-action="close-dialog" aria-label="關閉">✕</button>
+      </div>
+      <div class="field">
+        <label for="s-semester">本學期第 1 週的星期一</label>
+        <input id="s-semester" class="input" name="semesterStart" type="date" />
+        <span class="hint">用來在行事曆和讀書進度上標示「第幾週」。</span>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-primary" type="submit">儲存設定</button>
+      </div>
+      <hr class="divider" />
+      <h3 class="subhead">在這台裝置上新增的資料</h3>
+      <p class="hint">你在網頁上新增或修改的內容先存在這個瀏覽器裡。把匯出的檔案傳給 Claude，就能寫進網站資料，所有裝置都看得到。</p>
+      <p class="hint" id="localSummary"></p>
+      <div class="btn-row">
+        <button class="btn" type="button" data-action="export-local">匯出</button>
+        <label class="btn" for="importFile">匯入</label>
+        <input id="importFile" type="file" accept="application/json,.json" hidden />
+        <button class="btn btn-danger" type="button" data-action="clear-local">清除本機資料</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
   <script src="app.js"></script>
 </body>
 </html>
